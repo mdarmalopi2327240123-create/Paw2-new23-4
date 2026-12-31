@@ -18,14 +18,59 @@ const PORT = process.env.PORT || 3000;
 // ---------- Middleware global ----------
 app.use(logger);
 
-// A2. CORS: hanya mengizinkan origin dari process.env.CORS_ORIGIN, dengan method GET dan POST
+// A2. CORS: mengizinkan origin dari process.env.CORS_ORIGIN
 app.use(cors({
-  origin: process.env.CORS_ORIGIN,
-  methods: ['GET', 'POST', 'PUT', 'DELETE'],
+  origin: process.env.CORS_ORIGIN || '*',
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
 app.use(express.json());
+
+// B1. Koneksi ke MongoDB dengan process.env.MONGODB_URI (kompatibel lokal & Vercel serverless)
+let dbConnectionPromise = null;
+let defaultUsersInitialized = false;
+
+async function connectDB() {
+  const MONGODB_URI = process.env.MONGODB_URI;
+  if (!MONGODB_URI) {
+    throw new Error('MONGODB_URI tidak ditemukan! Silakan isi MONGODB_URI di .env atau Environment Variables Vercel.');
+  }
+
+  if (mongoose.connection.readyState === 1) {
+    if (!defaultUsersInitialized) {
+      await ensureDefaultUsers();
+      defaultUsersInitialized = true;
+    }
+    return;
+  }
+
+  if (!dbConnectionPromise) {
+    dbConnectionPromise = mongoose.connect(MONGODB_URI)
+      .then(async () => {
+        console.log('Terhubung ke MongoDB');
+        if (!defaultUsersInitialized) {
+          await ensureDefaultUsers();
+          defaultUsersInitialized = true;
+        }
+      })
+      .catch((err) => {
+        dbConnectionPromise = null;
+        throw err;
+      });
+  }
+
+  await dbConnectionPromise;
+}
+
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ---------- Route dasar ----------
 app.get('/', (req, res) => {
@@ -56,22 +101,15 @@ app.get('/error-uji', () => {
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-// B1. Koneksi ke MongoDB dengan process.env.MONGODB_URI
-const MONGODB_URI = process.env.MONGODB_URI;
-if (!MONGODB_URI) {
-  console.error('MONGODB_URI tidak ditemukan di .env! Silakan isi MONGODB_URI terlebih dahulu.');
-  process.exit(1);
+if (!process.env.VERCEL && require.main === module) {
+  connectDB()
+    .then(() => {
+      app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
+    })
+    .catch((err) => {
+      console.error('Gagal terhubung:', err.message);
+      process.exit(1);
+    });
 }
-
-mongoose.connect(MONGODB_URI)
-  .then(async () => {
-    console.log('Terhubung ke MongoDB');
-    await ensureDefaultUsers();
-    app.listen(PORT, () => console.log(`Server berjalan di http://localhost:${PORT}`));
-  })
-  .catch((err) => {
-    console.error('Gagal terhubung:', err.message);
-    process.exit(1);
-  });
 
 module.exports = app;
